@@ -45,6 +45,7 @@ header button{background:#2a2f37;color:#e8eaed;border:1px solid #3c424c;border-r
 <header>
 <span id="dot"></span><span id="st">未接続</span>
 <button id="lay">配列: JIS</button>
+<button id="key">キー</button>
 <button id="conn">BLE接続</button>
 </header>
 <form id="comp" autocomplete="off">
@@ -103,14 +104,47 @@ try{await ch.writeValueWithoutResponse(b)}catch(e){q=[];break}
 busy=false;
 }
 function setStatus(text,cls){$("st").textContent=text;$("dot").className=cls||""}
+// ---- authentication: HMAC-SHA256(key, nonce) truncated to 16 bytes, key stays on this device ----
+const NONCE="6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+const AUTHC="6e400004-b5a3-f393-e0a9-e50e24dcca9e";
+const STATC="6e400005-b5a3-f393-e0a9-e50e24dcca9e";
+const KEY_NAME="picoHidKey";
+let quietDisconnect=false;
+function setKey(){
+const k=(prompt("認証キー(Picoの secrets.h と同じ32桁の16進数)を入力してください")||"").trim().toLowerCase();
+if(!/^[0-9a-f]{32}$/.test(k)){setStatus("認証キーは32桁の16進数です","err");return null}
+localStorage.setItem(KEY_NAME,k);
+setStatus("認証キーを保存しました","ok");
+return k;
+}
+function getKey(){return localStorage.getItem(KEY_NAME)||setKey()}
+async function authResponse(keyHex,nonce){
+const kb=new Uint8Array(keyHex.match(/../g).map(h=>parseInt(h,16)));
+const key=await crypto.subtle.importKey("raw",kb,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+const sig=await crypto.subtle.sign("HMAC",key,nonce);
+return new Uint8Array(sig).slice(0,16);
+}
 async function connect(){
 if(!navigator.bluetooth){setStatus("このブラウザはWeb Bluetooth非対応です(Bluefyで開いてください)","err");return}
+const keyHex=getKey();
+if(!keyHex)return;
 try{
 dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
 dev.addEventListener("gattserverdisconnected",onDisconnect);
 setStatus("接続中...");
 const server=await dev.gatt.connect();
 const svc=await server.getPrimaryService(SVC);
+const nv=await (await svc.getCharacteristic(NONCE)).readValue();
+const nonce=new Uint8Array(nv.buffer,nv.byteOffset,nv.byteLength);
+setStatus("認証中...");
+await (await svc.getCharacteristic(AUTHC)).writeValueWithResponse(await authResponse(keyHex,nonce));
+const sv=await (await svc.getCharacteristic(STATC)).readValue();
+if(sv.getUint8(0)!==1){
+quietDisconnect=true;
+dev.gatt.disconnect();
+setStatus("認証に失敗しました。認証キーを確認してください(キーボタンで変更)","err");
+return;
+}
 ch=await svc.getCharacteristic(RX);
 $("conn").textContent="切断";$("conn").classList.add("on");
 setStatus("接続済み: "+(dev.name||"PicoHID"),"ok");
@@ -121,8 +155,10 @@ ch=null;setStatus("接続失敗: "+e.message,"err");
 function onDisconnect(){
 ch=null;q=[];oneShot=0;down.clear();refreshMods();
 $("conn").textContent="BLE接続";$("conn").classList.remove("on");
+if(quietDisconnect){quietDisconnect=false;return}
 setStatus("切断されました(キーは解放済み)","err");
 }
+$("key").addEventListener("click",setKey);
 function disconnect(){if(dev&&dev.gatt.connected)dev.gatt.disconnect();else onDisconnect()}
 $("conn").addEventListener("click",()=>{ch?disconnect():connect()});
 function releaseAll(){down.clear();oneShot=0;refreshMods();write([0x00])}
