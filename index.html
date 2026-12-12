@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>PicoHID Remote</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#111418;color:#e8eaed;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+button{font-family:inherit}
+header{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#1c2027;font-size:14px;flex:none}
+#dot{width:10px;height:10px;border-radius:50%;background:#666;flex:none}
+#dot.ok{background:#3ddc84}
+#dot.err{background:#ff5544}
+#st{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9aa0a6;font-size:12px}
+header button{background:#2a2f37;color:#e8eaed;border:1px solid #3c424c;border-radius:8px;height:34px;padding:0 12px;font-size:13px;touch-action:manipulation}
+#conn.on{background:#3d6fd6;border-color:#5b88e0}
+#comp{display:flex;gap:6px;padding:8px 8px 2px;flex:none}
+#txt{flex:1;min-width:0;height:44px;background:#1c2027;color:#e8eaed;border:1px solid #333c47;border-radius:10px;padding:0 12px;font-size:16px;outline:none}
+#txt:focus{border-color:#5b88e0}
+#comp button{flex:none;height:44px;padding:0 14px;background:#2a2f37;color:#e8eaed;border:1px solid #3c424c;border-radius:10px;font-size:15px;font-weight:600;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#send{background:#3d6fd6;border-color:#5b88e0}
+#comp button:active{filter:brightness(1.3)}
+.rows{display:flex;gap:4px;padding:4px 8px;overflow-x:auto;flex:none;scrollbar-width:none}
+.rows::-webkit-scrollbar{display:none}
+.rows button{flex:none;min-width:40px;height:36px;background:#2a2f37;color:#e8eaed;border:1px solid #3c424c;border-radius:8px;padding:0 10px;font-size:13px;touch-action:manipulation;white-space:nowrap;user-select:none;-webkit-user-select:none}
+.rows button.on{background:#3d6fd6;border-color:#5b88e0}
+.rows button:active{background:#3d6fd6}
+#padwrap{flex:1;display:flex;margin:4px 8px;gap:6px;min-height:80px}
+#pad{flex:1;background:#171b21;border:1px solid #2c313a;border-radius:12px;touch-action:none;display:flex;align-items:center;justify-content:center;color:#4a525e;font-size:13px;user-select:none;-webkit-user-select:none;text-align:center;padding:0 8px}
+#sbar{width:44px;flex:none;background:#171b21;border:1px solid #2c313a;border-radius:12px;touch-action:none;display:flex;align-items:center;justify-content:center;color:#4a525e;font-size:12px;user-select:none;-webkit-user-select:none;writing-mode:vertical-rl}
+#mbtns{display:flex;gap:6px;padding:4px 8px;flex:none}
+#mbtns button{flex:1;padding:13px 0;font-size:14px;background:#2a2f37;color:#e8eaed;border:1px solid #3c424c;border-radius:8px;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#mbtns button:active{background:#3d6fd6}
+#util{display:flex;gap:6px;padding:2px 8px 10px;flex:none}
+#util button{flex:1;padding:8px 0;font-size:12px;background:#22262e;color:#9aa0a6;border:1px solid #333c47;border-radius:8px;touch-action:manipulation}
+#util button:active{background:#3d6fd6;color:#fff}
+</style>
+</head>
+<body>
+<header>
+<span id="dot"></span><span id="st">未接続</span>
+<button id="lay">配列: JIS</button>
+<button id="conn">BLE接続</button>
+</header>
+<form id="comp" autocomplete="off">
+<input id="txt" type="text" placeholder="文字・空白を入力して送信" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+<button id="send" type="submit">送信</button>
+<button id="enter" type="button">Enter</button>
+</form>
+<div class="rows" id="r1"></div>
+<div class="rows" id="r2"></div>
+<div class="rows" id="r3"></div>
+<div class="rows" id="r4"></div>
+<div id="padwrap">
+<div id="pad">タッチパッド<br>ドラッグで移動 / タップで左クリック / 2本指で右クリック・スクロール</div>
+<div id="sbar">スクロール</div>
+</div>
+<div id="mbtns">
+<button id="bl">左クリック</button>
+<button id="bm">ホイール</button>
+<button id="br">右クリック</button>
+</div>
+<div id="util">
+<button id="relall">全キー解放</button>
+</div>
+<script>
+"use strict";
+const SVC="6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const RX="6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+const M={ctrl:0x01,shift:0x02,alt:0x04,win:0x08};
+const $=id=>document.getElementById(id);
+
+// ---- character -> [modifier, HID keycode] tables ----
+const base={};
+for(let i=0;i<26;i++){base[String.fromCharCode(97+i)]=[0,4+i];base[String.fromCharCode(65+i)]=[M.shift,4+i]}
+"1234567890".split("").forEach((c,i)=>{base[c]=[0,0x1E+i]});
+base[" "]=[0,0x2C];
+const US=Object.assign({},base,{"-":[0,0x2D],"=":[0,0x2E],"[":[0,0x2F],"]":[0,0x30],"\\":[0,0x31],";":[0,0x33],"'":[0,0x34],"`":[0,0x35],",":[0,0x36],".":[0,0x37],"/":[0,0x38],
+"!":[2,0x1E],"@":[2,0x1F],"#":[2,0x20],"$":[2,0x21],"%":[2,0x22],"^":[2,0x23],"&":[2,0x24],"*":[2,0x25],"(":[2,0x26],")":[2,0x27],
+"_":[2,0x2D],"+":[2,0x2E],"{":[2,0x2F],"}":[2,0x30],"|":[2,0x31],":":[2,0x33],"\"":[2,0x34],"~":[2,0x35],"<":[2,0x36],">":[2,0x37],"?":[2,0x38],"¥":[0,0x31]});
+const JIS=Object.assign({},base,{"-":[0,0x2D],"=":[2,0x2D],"^":[0,0x2E],"~":[2,0x2E],"@":[0,0x2F],"`":[2,0x2F],"[":[0,0x30],"{":[2,0x30],"]":[0,0x32],"}":[2,0x32],"\\":[0,0x89],"|":[2,0x89],"¥":[0,0x89],
+";":[0,0x33],"+":[2,0x33],":":[0,0x34],"*":[2,0x34],",":[0,0x36],"<":[2,0x36],".":[0,0x37],">":[2,0x37],"/":[0,0x38],"?":[2,0x38],
+"!":[2,0x1E],"\"":[2,0x1F],"#":[2,0x20],"$":[2,0x21],"%":[2,0x22],"&":[2,0x23],"'":[2,0x24],"(":[2,0x25],")":[2,0x26],"_":[2,0x87]});
+let layout="JIS";
+const map=()=>layout==="JIS"?JIS:US;
+$("lay").addEventListener("click",()=>{layout=layout==="JIS"?"US":"JIS";$("lay").textContent="配列: "+layout});
+
+// ---- BLE link: writes are serialized, mouse deltas are coalesced ----
+let dev=null,ch=null,q=[],busy=false;
+function write(b){if(!ch)return;q.push(new Uint8Array(b));if(!busy)drain()}
+async function drain(){
+busy=true;
+while(q.length&&ch){
+const b=q.shift();
+try{await ch.writeValueWithoutResponse(b)}catch(e){q=[];break}
+}
+busy=false;
+}
+function setStatus(text,cls){$("st").textContent=text;$("dot").className=cls||""}
+async function connect(){
+if(!navigator.bluetooth){setStatus("このブラウザはWeb Bluetooth非対応です(Bluefyで開いてください)","err");return}
+try{
+dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
+dev.addEventListener("gattserverdisconnected",onDisconnect);
+setStatus("接続中...");
+const server=await dev.gatt.connect();
+const svc=await server.getPrimaryService(SVC);
+ch=await svc.getCharacteristic(RX);
+$("conn").textContent="切断";$("conn").classList.add("on");
+setStatus("接続済み: "+(dev.name||"PicoHID"),"ok");
+}catch(e){
+ch=null;setStatus("接続失敗: "+e.message,"err");
+}
+}
+function onDisconnect(){
+ch=null;q=[];oneShot=0;down.clear();refreshMods();
+$("conn").textContent="BLE接続";$("conn").classList.remove("on");
+setStatus("切断されました(キーは解放済み)","err");
+}
+function disconnect(){if(dev&&dev.gatt.connected)dev.gatt.disconnect();else onDisconnect()}
+$("conn").addEventListener("click",()=>{ch?disconnect():connect()});
+function releaseAll(){down.clear();oneShot=0;refreshMods();write([0x00])}
+$("relall").addEventListener("click",releaseAll);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)releaseAll()});
+window.addEventListener("pagehide",releaseAll);
+
+// ---- keyboard primitives ----
+let oneShot=0;
+const modBtns={};
+function refreshMods(){for(const k in modBtns)modBtns[k].classList.toggle("on",!!(oneShot&M[k]))}
+function tapKey(code,mods){
+const m=(mods||0)|oneShot;
+oneShot=0;refreshMods();
+write([0x04,m,code]);
+}
+function tapChar(ch){
+const e=map()[ch];
+if(!e)return;
+const m=e[0]|oneShot;
+oneShot=0;refreshMods();
+write([0x04,m,e[1]]);
+}
+function sendText(t){for(const ch of t)tapChar(ch)}
+
+// ---- composer ----
+const txt=$("txt");
+$("comp").addEventListener("submit",e=>{
+e.preventDefault();
+const v=txt.value.replace(/[\r\n]+/g," ");
+if(v)sendText(v);
+txt.value="";
+});
+$("enter").addEventListener("click",()=>tapKey(0x28));
+document.querySelectorAll("#comp button,.rows button,#mbtns button,#util button,header button").forEach(b=>b.addEventListener("mousedown",e=>e.preventDefault()));
+
+// ---- key rows ----
+function mkKey(row,label,code){
+const b=document.createElement("button");
+b.textContent=label;
+b.addEventListener("click",()=>tapKey(code));
+row.appendChild(b);
+}
+function mkMod(row,label,key){
+const b=document.createElement("button");
+b.textContent=label;
+modBtns[key]=b;
+b.addEventListener("click",()=>{oneShot^=M[key];refreshMods()});
+row.appendChild(b);
+}
+function mkChar(row,label){
+const b=document.createElement("button");
+b.textContent=label;
+b.addEventListener("click",()=>tapChar(label));
+row.appendChild(b);
+}
+function mkCombo(row,label,mods,code){
+const b=document.createElement("button");
+b.textContent=label;
+b.addEventListener("click",()=>tapKey(code,mods));
+row.appendChild(b);
+}
+const r1=$("r1"),r2=$("r2"),r3=$("r3"),r4=$("r4");
+mkMod(r1,"Ctrl","ctrl");mkMod(r1,"Shift","shift");mkMod(r1,"Alt","alt");mkMod(r1,"Win","win");
+mkKey(r1,"Esc",0x29);mkKey(r1,"Tab",0x2B);mkKey(r1,"BS",0x2A);mkKey(r1,"Del",0x4C);mkKey(r1,"Ins",0x49);mkKey(r1,"Space",0x2C);
+mkKey(r2,"←",0x50);mkKey(r2,"↓",0x51);mkKey(r2,"↑",0x52);mkKey(r2,"→",0x4F);
+mkKey(r2,"Home",0x4A);mkKey(r2,"End",0x4D);mkKey(r2,"PgUp",0x4B);mkKey(r2,"PgDn",0x4E);
+for(let i=1;i<=12;i++)mkKey(r2,"F"+i,0x39+i);
+["@",":",";","_","-","=","[","]","/","\\","¥","'","\"","^","~","|","`"].forEach(c=>mkChar(r3,c));
+mkCombo(r4,"Ctrl+C",M.ctrl,0x06);mkCombo(r4,"Ctrl+D",M.ctrl,0x07);mkCombo(r4,"Ctrl+Z",M.ctrl,0x1D);
+mkCombo(r4,"Ctrl+L",M.ctrl,0x0F);mkCombo(r4,"Ctrl+R",M.ctrl,0x15);mkCombo(r4,"Ctrl+A",M.ctrl,0x04);
+mkCombo(r4,"Ctrl+Alt+Del",M.ctrl|M.alt,0x4C);
+mkKey(r4,"半/全",0x35);mkKey(r4,"変換",0x8A);mkKey(r4,"無変換",0x8B);mkKey(r4,"かな",0x88);
+
+// ---- physical keyboard (desktop browsers only; ignored while the composer is focused) ----
+const HID={KeyA:4,KeyB:5,KeyC:6,KeyD:7,KeyE:8,KeyF:9,KeyG:10,KeyH:11,KeyI:12,KeyJ:13,KeyK:14,KeyL:15,KeyM:16,KeyN:17,KeyO:18,KeyP:19,KeyQ:20,KeyR:21,KeyS:22,KeyT:23,KeyU:24,KeyV:25,KeyW:26,KeyX:27,KeyY:28,KeyZ:29,
+Digit1:0x1E,Digit2:0x1F,Digit3:0x20,Digit4:0x21,Digit5:0x22,Digit6:0x23,Digit7:0x24,Digit8:0x25,Digit9:0x26,Digit0:0x27,
+Enter:0x28,Escape:0x29,Backspace:0x2A,Tab:0x2B,Space:0x2C,Minus:0x2D,Equal:0x2E,BracketLeft:0x2F,BracketRight:0x30,Backslash:0x31,Semicolon:0x33,Quote:0x34,Backquote:0x35,Comma:0x36,Period:0x37,Slash:0x38,
+Insert:0x49,Home:0x4A,PageUp:0x4B,Delete:0x4C,End:0x4D,PageDown:0x4E,ArrowRight:0x4F,ArrowLeft:0x50,ArrowDown:0x51,ArrowUp:0x52};
+for(let i=1;i<=12;i++)HID["F"+i]=0x39+i;
+const down=new Set();
+function sendKbd(e){
+let mod=0;
+if(e.ctrlKey)mod|=M.ctrl;if(e.shiftKey)mod|=M.shift;if(e.altKey)mod|=M.alt;if(e.metaKey)mod|=M.win;
+const keys=[...down].slice(0,6).map(c=>HID[c]);
+while(keys.length<6)keys.push(0);
+write([0x03,mod].concat(keys));
+}
+document.addEventListener("keydown",e=>{
+if(document.activeElement===txt||HID[e.code]===undefined)return;
+e.preventDefault();
+if(down.has(e.code))return;
+down.add(e.code);
+sendKbd(e);
+});
+document.addEventListener("keyup",e=>{
+if(!down.has(e.code))return;
+e.preventDefault();
+down.delete(e.code);
+sendKbd(e);
+});
+
+// ---- mouse: coalesced move/scroll packets ----
+const acc={x:0,y:0,w:0};
+const clamp=v=>Math.max(-127,Math.min(127,v));
+setInterval(()=>{
+const x=Math.round(acc.x),y=Math.round(acc.y),w=Math.round(acc.w);
+if(!x&&!y&&!w)return;
+const cx=clamp(x),cy=clamp(y),cw=clamp(w);
+acc.x-=cx;acc.y-=cy;acc.w-=cw;
+write([0x01,cx&255,cy&255,cw&255]);
+},16);
+let mbtn=0;
+function setBtn(bit,on){mbtn=on?(mbtn|bit):(mbtn&~bit);write([0x02,mbtn])}
+function bindMbtn(id,bit){
+const el=$(id);
+el.addEventListener("pointerdown",e=>{e.preventDefault();setBtn(bit,true)});
+el.addEventListener("pointerup",e=>{e.preventDefault();setBtn(bit,false)});
+el.addEventListener("pointerleave",()=>setBtn(bit,false));
+el.addEventListener("pointercancel",()=>setBtn(bit,false));
+el.addEventListener("contextmenu",e=>e.preventDefault());
+}
+bindMbtn("bl",1);bindMbtn("br",2);bindMbtn("bm",4);
+
+// ---- touchpad ----
+const pad=$("pad"),sbar=$("sbar");
+const SCALE=1.6;
+const pts=new Map();
+let gStart=0,gFingers=0,gMoved=0;
+pad.addEventListener("contextmenu",e=>e.preventDefault());
+pad.addEventListener("pointerdown",e=>{
+e.preventDefault();
+pad.setPointerCapture(e.pointerId);
+if(pts.size===0){gStart=performance.now();gFingers=0;gMoved=0}
+pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+gFingers=Math.max(gFingers,pts.size);
+});
+pad.addEventListener("pointermove",e=>{
+const p=pts.get(e.pointerId);
+if(!p)return;
+e.preventDefault();
+const dx=e.clientX-p.x,dy=e.clientY-p.y;
+p.x=e.clientX;p.y=e.clientY;
+gMoved+=Math.abs(dx)+Math.abs(dy);
+if(pts.size===1){acc.x+=dx*SCALE;acc.y+=dy*SCALE}
+else{acc.w-=dy*0.06}
+});
+function endPointer(e){
+if(!pts.delete(e.pointerId)||pts.size>0)return;
+if(performance.now()-gStart<300&&gMoved<20){
+const b=gFingers>=2?2:1;
+setBtn(b,true);setTimeout(()=>setBtn(b,false),40);
+}
+}
+pad.addEventListener("pointerup",endPointer);
+pad.addEventListener("pointercancel",endPointer);
+
+// right-edge bar: vertical drag = wheel
+let barY=null;
+sbar.addEventListener("pointerdown",e=>{e.preventDefault();sbar.setPointerCapture(e.pointerId);barY=e.clientY});
+sbar.addEventListener("pointermove",e=>{
+if(barY===null)return;
+e.preventDefault();
+acc.w-=(e.clientY-barY)*0.25;
+barY=e.clientY;
+});
+sbar.addEventListener("pointerup",()=>{barY=null});
+sbar.addEventListener("pointercancel",()=>{barY=null});
+</script>
+</body>
+</html>
